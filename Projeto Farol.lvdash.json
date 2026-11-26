@@ -1,0 +1,690 @@
+{
+  "datasets": [
+    {
+      "name": "projetos_em_andamento",
+      "displayName": "Projetos em andamento",
+      "queryLines": [
+        "-- Dashboard da noite 1 · dataset 1: \"Projetos em andamento\"\n",
+        "-- Precisa do exemplo 05 rodado antes (ele cria a view bronze.rascunho_tarefas).\n",
+        "-- Tudo na bronze é texto e cada ferramenta tem seu formato: este painel lê o\n",
+        "-- rascunho_tarefas (exemplo 05), que empilha Excel, ClickUp e MS Project à mão.\n",
+        "-- É o imposto que a camada silver vai eliminar na noite 2.\n",
+        "WITH v AS (\n",
+        "  SELECT\n",
+        "    projeto_id,\n",
+        "    max(ferramenta) AS ferramenta,\n",
+        "    SUM(horas) AS horas_totais,\n",
+        "    SUM(horas * pct_concluido / 100) AS horas_agregadas,\n",
+        "    SUM(\n",
+        "      horas\n",
+        "        * GREATEST(\n",
+        "          0,\n",
+        "          LEAST(\n",
+        "            1,\n",
+        "            datediff(DATE '2026-10-16', inicio_baseline) / datediff(fim_baseline, inicio_baseline)\n",
+        "          )\n",
+        "        )\n",
+        "    ) AS horas_planejadas\n",
+        "  FROM\n",
+        "    lakehouse_vertice_aovivo.bronze.rascunho_tarefas\n",
+        "  GROUP BY\n",
+        "    projeto_id\n",
+        "),\n",
+        "c AS (\n",
+        "  SELECT\n",
+        "    projeto_id,\n",
+        "    SUM(CAST(replace(valor, ',', '.') AS DECIMAL(18, 2))) AS ac\n",
+        "  FROM\n",
+        "    lakehouse_vertice_aovivo.bronze.custos\n",
+        "  GROUP BY\n",
+        "    projeto_id\n",
+        "),\n",
+        "f AS (\n",
+        "  SELECT\n",
+        "    projeto_id,\n",
+        "    lower(farol) AS farol\n",
+        "  FROM\n",
+        "    lakehouse_vertice_aovivo.bronze.status_semanal\n",
+        "  WHERE\n",
+        "    data_status = '2026-10-16'\n",
+        "),\n",
+        "o AS (\n",
+        "  SELECT\n",
+        "    p.projeto_id,\n",
+        "    concat(p.projeto_id, ' · ', p.nome_projeto) AS projeto,\n",
+        "    p.cliente,\n",
+        "    p.segmento,\n",
+        "    v.ferramenta,\n",
+        "    f.farol,\n",
+        "    CAST(p.valor_contrato AS DECIMAL(18, 2)) AS valor_contrato,\n",
+        "    CAST(p.orcamento_custo AS DECIMAL(18, 2)) AS orcamento,\n",
+        "    datediff(\n",
+        "      CAST(p.data_fim_baseline AS DATE),\n",
+        "      coalesce(try_to_date(p.data_inicio, 'yyyy-MM-dd'), try_to_date(p.data_inicio, 'dd/MM/yyyy'))\n",
+        "    ) AS duracao,\n",
+        "    v.horas_agregadas / v.horas_planejadas AS spi,\n",
+        "    CAST(p.orcamento_custo AS DECIMAL(18, 2)) * v.horas_agregadas / v.horas_totais / c.ac AS cpi\n",
+        "  FROM\n",
+        "    lakehouse_vertice_aovivo.bronze.projetos p\n",
+        "      JOIN v USING (projeto_id)\n",
+        "      JOIN c USING (projeto_id)\n",
+        "      LEFT JOIN f USING (projeto_id)\n",
+        "  WHERE\n",
+        "    p.status = 'em_andamento'\n",
+        ")\n",
+        "SELECT\n",
+        "  projeto_id,\n",
+        "  projeto,\n",
+        "  cliente,\n",
+        "  segmento,\n",
+        "  ferramenta,\n",
+        "  farol,\n",
+        "  valor_contrato,\n",
+        "  orcamento,\n",
+        "  ROUND(spi, 2) AS spi,\n",
+        "  ROUND(cpi, 2) AS cpi,\n",
+        "  CASE\n",
+        "    WHEN LEAST(spi, cpi) < 0.8 THEN 'crítico'\n",
+        "    WHEN LEAST(spi, cpi) < 0.9 THEN 'atenção'\n",
+        "    ELSE 'ok'\n",
+        "  END AS situacao,\n",
+        "  CASE\n",
+        "    WHEN LEAST(spi, cpi) < 0.8 THEN 1\n",
+        "    ELSE 0\n",
+        "  END AS critico,\n",
+        "  CASE\n",
+        "    WHEN LEAST(spi, cpi) < 0.9 THEN 1\n",
+        "    ELSE 0\n",
+        "  END AS em_risco,\n",
+        "  CASE\n",
+        "    WHEN\n",
+        "      farol = 'verde'\n",
+        "      AND spi < 0.9\n",
+        "    THEN\n",
+        "      1\n",
+        "    ELSE 0\n",
+        "  END AS melancia,\n",
+        "  GREATEST(0, orcamento / cpi - orcamento) AS estouro_previsto,\n",
+        "  (valor_contrato - orcamento / cpi) / valor_contrato AS margem_projetada,\n",
+        "  ROUND(duracao / spi - duracao) AS atraso_projetado_dias\n",
+        "FROM\n",
+        "  o\n",
+        "ORDER BY\n",
+        "  LEAST(spi, cpi)"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "08f587d4",
+      "displayName": "Untitled page",
+      "layout": [
+        {
+          "widget": {
+            "name": "kpi_projetos",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "projetos_em_andamento",
+                  "fields": [
+                    {
+                      "name": "countdistinct(projeto_id)",
+                      "expression": "COUNT(DISTINCT `projeto_id`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": "Projetos em andamento"
+              },
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "countdistinct(projeto_id)",
+                  "rowNumber": 0
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_valor_contrato",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "projetos_em_andamento",
+                  "fields": [
+                    {
+                      "name": "sum(valor_contrato)",
+                      "expression": "SUM(`valor_contrato`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": "Valor contratado total"
+              },
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(valor_contrato)",
+                  "rowNumber": 0
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 0,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_criticos",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "projetos_em_andamento",
+                  "fields": [
+                    {
+                      "name": "sum(critico)",
+                      "expression": "SUM(`critico`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": "Projetos críticos"
+              },
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(critico)",
+                  "rowNumber": 0
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 0,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_estouro",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "projetos_em_andamento",
+                  "fields": [
+                    {
+                      "name": "sum(estouro_previsto)",
+                      "expression": "SUM(`estouro_previsto`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": "Estouro previsto total"
+              },
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "sum(estouro_previsto)",
+                  "rowNumber": 0
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 0,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "bar_estouro_projeto",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "projetos_em_andamento",
+                  "fields": [
+                    {
+                      "name": "projeto",
+                      "expression": "`projeto`"
+                    },
+                    {
+                      "name": "sum(estouro_previsto)",
+                      "expression": "SUM(`estouro_previsto`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": {
+                  "value": "Estouro previsto por projeto",
+                  "fields": []
+                }
+              },
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "projeto",
+                  "displayName": "projeto",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "sum(estouro_previsto)",
+                  "displayName": "Estouro previsto",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "projeto",
+                  "displayName": "projeto",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 8,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "pie_situacao",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "projetos_em_andamento",
+                  "fields": [
+                    {
+                      "name": "count(projeto_id)",
+                      "expression": "COUNT(`projeto_id`)"
+                    },
+                    {
+                      "name": "situacao",
+                      "expression": "`situacao`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": "Projetos por situação"
+              },
+              "version": 3,
+              "widgetType": "pie",
+              "encodings": {
+                "angle": {
+                  "fieldName": "count(projeto_id)",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "displayName": "Projetos"
+                },
+                "color": {
+                  "fieldName": "situacao",
+                  "displayName": "situacao",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 2,
+            "width": 4,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "bar_valor_segmento",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "projetos_em_andamento",
+                  "fields": [
+                    {
+                      "name": "segmento",
+                      "expression": "`segmento`"
+                    },
+                    {
+                      "name": "sum(valor_contrato)",
+                      "expression": "SUM(`valor_contrato`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": "Valor contratado por segmento"
+              },
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "segmento",
+                  "displayName": "segmento",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "sum(valor_contrato)",
+                  "displayName": "Valor contratado",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "segmento",
+                  "displayName": "segmento",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 8,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "bar_atraso_projeto",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "projetos_em_andamento",
+                  "fields": [
+                    {
+                      "name": "projeto",
+                      "expression": "`projeto`"
+                    },
+                    {
+                      "name": "sum(atraso_projetado_dias)",
+                      "expression": "SUM(`atraso_projetado_dias`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": "Atraso projetado por projeto (dias)"
+              },
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "projeto",
+                  "displayName": "projeto",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "sum(atraso_projetado_dias)",
+                  "displayName": "Atraso projetado (dias)",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "projeto",
+                  "displayName": "projeto",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 8,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "tabela_detalhes",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "projetos_em_andamento",
+                  "fields": [
+                    {
+                      "name": "projeto",
+                      "expression": "`projeto`"
+                    },
+                    {
+                      "name": "cliente",
+                      "expression": "`cliente`"
+                    },
+                    {
+                      "name": "segmento",
+                      "expression": "`segmento`"
+                    },
+                    {
+                      "name": "ferramenta",
+                      "expression": "`ferramenta`"
+                    },
+                    {
+                      "name": "farol",
+                      "expression": "`farol`"
+                    },
+                    {
+                      "name": "situacao",
+                      "expression": "`situacao`"
+                    },
+                    {
+                      "name": "valor_contrato",
+                      "expression": "`valor_contrato`"
+                    },
+                    {
+                      "name": "orcamento",
+                      "expression": "`orcamento`"
+                    },
+                    {
+                      "name": "spi",
+                      "expression": "`spi`"
+                    },
+                    {
+                      "name": "cpi",
+                      "expression": "`cpi`"
+                    },
+                    {
+                      "name": "estouro_previsto",
+                      "expression": "`estouro_previsto`"
+                    },
+                    {
+                      "name": "margem_projetada",
+                      "expression": "`margem_projetada`"
+                    },
+                    {
+                      "name": "atraso_projetado_dias",
+                      "expression": "`atraso_projetado_dias`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "frame": {
+                "showTitle": true,
+                "title": "Detalhes dos projetos"
+              },
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "projeto"
+                  },
+                  {
+                    "fieldName": "cliente"
+                  },
+                  {
+                    "fieldName": "segmento"
+                  },
+                  {
+                    "fieldName": "ferramenta"
+                  },
+                  {
+                    "fieldName": "farol"
+                  },
+                  {
+                    "fieldName": "situacao"
+                  },
+                  {
+                    "fieldName": "valor_contrato"
+                  },
+                  {
+                    "fieldName": "orcamento"
+                  },
+                  {
+                    "fieldName": "spi"
+                  },
+                  {
+                    "fieldName": "cpi"
+                  },
+                  {
+                    "fieldName": "estouro_previsto"
+                  },
+                  {
+                    "fieldName": "margem_projetada"
+                  },
+                  {
+                    "fieldName": "atraso_projetado_dias"
+                  }
+                ]
+              },
+              "data": {
+                "queryName": "main_query"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 14,
+            "width": 12,
+            "height": 8
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    },
+    {
+      "name": "1e50aa47",
+      "displayName": "Untitled page 1",
+      "pageType": "PAGE_TYPE_CANVAS"
+    }
+  ],
+  "uiSettings": {
+    "theme": {
+      "widgetHeaderAlignment": "ALIGNMENT_UNSPECIFIED"
+    },
+    "applyModeEnabled": false
+  }
+}
